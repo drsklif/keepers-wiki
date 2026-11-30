@@ -20,6 +20,8 @@ files=(
     "tournament-champions/champions.user.js"
     "tournament-frena/frena.user.js"
     "guild-war/scout.user.js"
+    "guild-war/attendance.user.js"
+    "guild-war/roster.user.js"
 )
 
 for file in "${files[@]}"; do
