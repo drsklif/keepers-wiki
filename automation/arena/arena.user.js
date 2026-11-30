@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const MODULE_VERSION = "0.1.0";
+  const MODULE_VERSION = "0.1.1";
 
   const helper = window.KeepersHelper;
   if (!helper || typeof helper.registerModule !== "function") {

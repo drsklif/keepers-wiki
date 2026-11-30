@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const MODULE_VERSION = "0.1.0";
+  const MODULE_VERSION = "0.1.1";
 
   const helper = window.KeepersHelper;
   if (!helper || typeof helper.registerModule !== "function") {
@@ -240,6 +240,22 @@
 
     function isLiveBattleOpen() {
       return Boolean(core.shouldPauseBackgroundAutomation && core.shouldPauseBackgroundAutomation());
+    }
+
+    /** Пауза арены/квестов: попап BATTLE появляется с задержкой после ChampTBattle / battle begin. */
+    function armBackgroundBattlePause(mode) {
+      if (typeof core.pauseBackgroundAutomation !== "function") return;
+      if (mode === "live") {
+        core.pauseBackgroundAutomation("champt-battle");
+        return;
+      }
+      core.pauseBackgroundAutomation("champt-battle", CONFIG.searchWaitMs + 4000);
+    }
+
+    function clearBackgroundBattlePause() {
+      if (typeof core.resumeBackgroundAutomation === "function") {
+        core.resumeBackgroundAutomation("champt-battle");
+      }
     }
 
     function formatRemain(ms) {
@@ -747,21 +763,23 @@
     }
 
     function noteBattleClosed() {
-      const open = isLiveBattleOpen();
-      if (open && (state.champtBattleLive || Date.now() < state.continueArmedUntil)) {
+      const popupOpen = Boolean(core.isBattleOpen && core.isBattleOpen());
+      if (popupOpen && (state.champtBattleLive || Date.now() < state.continueArmedUntil)) {
         state.champtBattleLive = true;
         state.sawChampBattlePopup = true;
         state.nextBattleAt = 0;
+        armBackgroundBattlePause("live");
       }
-      if (!open && state.sawChampBattlePopup) {
+      if (!popupOpen && state.sawChampBattlePopup) {
         state.sawChampBattlePopup = false;
         state.champtBattleLive = false;
         state.champtBattleArmedAt = 0;
         state.continueArmedUntil = 0;
         state.dismissResultUntil = Date.now() + CONFIG.dismissResultMs;
         state.nextBattleAt = Date.now() + 2000;
+        clearBackgroundBattlePause();
       } else if (
-        !open &&
+        !popupOpen &&
         state.champtBattleLive &&
         !state.sawChampBattlePopup &&
         state.champtBattleArmedAt &&
@@ -769,6 +787,7 @@
       ) {
         state.champtBattleLive = false;
         state.champtBattleArmedAt = 0;
+        clearBackgroundBattlePause();
       }
     }
 
@@ -904,6 +923,7 @@
       if (type === 10 && !battle.champt && typeof app.BattlePage.restoreBattle === "function") {
         state.champtBattleLive = true;
         state.champtBattleArmedAt = Date.now();
+        armBackgroundBattlePause("live");
         log("Поднимаю незакрытый бой турнира.");
         app.BattlePage.restoreBattle(battle);
         return true;
@@ -975,11 +995,18 @@
       log(`ChampTBattle, уже сыграно ${fights} из ${MAX_FIGHTS}.`);
       state.fightsAtSend = fights;
       state.nextBattleAt = Date.now() + CONFIG.searchWaitMs;
+      state.champtBattleLive = true;
+      state.champtBattleArmedAt = Date.now();
+      armBackgroundBattlePause("search");
       const response = await sendCommand({ cmd: "ChampTBattle" });
       if (!tokenAlive(token)) return;
       if (response.error) {
         const code = response.error.code;
         state.nextBattleAt = Date.now() + CONFIG.errorCooldownMs;
+        if (response.battle && resumeBattle(response.battle)) return;
+        state.champtBattleLive = false;
+        state.champtBattleArmedAt = 0;
+        clearBackgroundBattlePause();
         if (code === -2) {
           log("Бой отклонён:", response.error.message || code);
           return;
@@ -1180,6 +1207,7 @@
           if (payload && payload.champt) {
             state.champtBattleLive = true;
             state.champtBattleArmedAt = Date.now();
+            armBackgroundBattlePause("live");
             log("Бой турнира начался.");
           }
         });

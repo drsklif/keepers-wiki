@@ -27,6 +27,8 @@
     state: {
       appReady: false,
       modulesInitialized: false,
+      /** reason → untilMs (Infinity = пока не снимут). Пауза арены/квестов, пока бой ещё без попапа. */
+      backgroundPauseUntil: Object.create(null),
     },
     modules: [],
     log(...args) {
@@ -76,8 +78,37 @@
         return false;
       }
     },
+    /**
+     * Мягкая пауза фоновых модулей (арена и т.п.), пока попап BATTLE ещё не в Popups
+     * (поиск соперника ТЧ/Френы, restoreBattle, battle begin).
+     * @param {string} reason
+     * @param {number} [ms] если >0 — автоснятие через ms; иначе держать до resume.
+     */
+    pauseBackgroundAutomation(reason, ms) {
+      const key = String(reason || "lock");
+      const holdMs = Number(ms);
+      this.state.backgroundPauseUntil[key] =
+        Number.isFinite(holdMs) && holdMs > 0 ? Date.now() + holdMs : Infinity;
+    },
+    resumeBackgroundAutomation(reason) {
+      delete this.state.backgroundPauseUntil[String(reason || "lock")];
+    },
+    hasBackgroundPauseLocks() {
+      const map = this.state.backgroundPauseUntil || Object.create(null);
+      const now = Date.now();
+      let active = false;
+      for (const key of Object.keys(map)) {
+        const until = map[key];
+        if (until === Infinity || (typeof until === "number" && until > now)) {
+          active = true;
+          continue;
+        }
+        delete map[key];
+      }
+      return active;
+    },
     shouldPauseBackgroundAutomation() {
-      return this.isBattleOpen();
+      return this.isBattleOpen() || this.hasBackgroundPauseLocks();
     },
     boot() {
       const timer = setInterval(() => {

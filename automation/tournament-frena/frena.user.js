@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const MODULE_VERSION = "0.1.0";
+  const MODULE_VERSION = "0.1.1";
 
   const helper = window.KeepersHelper;
   if (!helper || typeof helper.registerModule !== "function") {
@@ -277,6 +277,22 @@
 
     function isLiveBattleOpen() {
       return Boolean(core.shouldPauseBackgroundAutomation && core.shouldPauseBackgroundAutomation());
+    }
+
+    /** Пауза арены/квестов: попап BATTLE появляется с задержкой после PVPTBattle / battle begin. */
+    function armBackgroundBattlePause(mode) {
+      if (typeof core.pauseBackgroundAutomation !== "function") return;
+      if (mode === "live") {
+        core.pauseBackgroundAutomation("pvpt-battle");
+        return;
+      }
+      core.pauseBackgroundAutomation("pvpt-battle", CONFIG.searchWaitMs + 4000);
+    }
+
+    function clearBackgroundBattlePause() {
+      if (typeof core.resumeBackgroundAutomation === "function") {
+        core.resumeBackgroundAutomation("pvpt-battle");
+      }
     }
 
     function formatRemain(ms) {
@@ -605,21 +621,23 @@
     }
 
     function noteBattleClosed() {
-      const open = isLiveBattleOpen();
-      if (open && (state.pvptBattleLive || Date.now() < state.continueArmedUntil)) {
+      const popupOpen = Boolean(core.isBattleOpen && core.isBattleOpen());
+      if (popupOpen && (state.pvptBattleLive || Date.now() < state.continueArmedUntil)) {
         state.pvptBattleLive = true;
         state.sawPvptBattlePopup = true;
         state.nextBattleAt = 0;
+        armBackgroundBattlePause("live");
       }
-      if (!open && state.sawPvptBattlePopup) {
+      if (!popupOpen && state.sawPvptBattlePopup) {
         state.sawPvptBattlePopup = false;
         state.pvptBattleLive = false;
         state.pvptBattleArmedAt = 0;
         state.continueArmedUntil = 0;
         state.dismissResultUntil = Date.now() + CONFIG.dismissResultMs;
         state.nextBattleAt = Date.now() + 2000;
+        clearBackgroundBattlePause();
       } else if (
-        !open &&
+        !popupOpen &&
         state.pvptBattleLive &&
         !state.sawPvptBattlePopup &&
         state.pvptBattleArmedAt &&
@@ -627,6 +645,7 @@
       ) {
         state.pvptBattleLive = false;
         state.pvptBattleArmedAt = 0;
+        clearBackgroundBattlePause();
       }
     }
 
@@ -765,6 +784,7 @@
       if (type === 7 && typeof app.BattlePage.restoreBattle === "function") {
         state.pvptBattleLive = true;
         state.pvptBattleArmedAt = Date.now();
+        armBackgroundBattlePause("live");
         log("Поднимаю незакрытый бой турнира.");
         app.BattlePage.restoreBattle(battle);
         return true;
@@ -775,6 +795,7 @@
     function openBattle() {
       state.pvptBattleLive = true;
       state.pvptBattleArmedAt = Date.now();
+      armBackgroundBattlePause("live");
       app.EventDispatcher.emit("battle begin", { pvpt: 1 });
     }
 
@@ -807,12 +828,18 @@
       log(`PVPTBattle: ${pick.reason}. Уже сыграно ${fights} из ${MAX_FIGHTS}.`);
       state.fightsAtSend = fights;
       state.nextBattleAt = Date.now() + CONFIG.searchWaitMs;
+      state.pvptBattleLive = true;
+      state.pvptBattleArmedAt = Date.now();
+      armBackgroundBattlePause("search");
       const response = await sendCommand({ cmd: "PVPTBattle", enemy: pick.enemy.id });
       if (!tokenAlive(token)) return;
       if (response.error) {
         const code = response.error.code;
         state.nextBattleAt = Date.now() + CONFIG.errorCooldownMs;
-        if (response.battle) resumeBattle(response.battle);
+        if (response.battle && resumeBattle(response.battle)) return;
+        state.pvptBattleLive = false;
+        state.pvptBattleArmedAt = 0;
+        clearBackgroundBattlePause();
         if (code === -2) {
           log("Бой отклонён:", response.error.message || code);
           return;
@@ -998,6 +1025,7 @@
           if (payload && payload.pvpt) {
             state.pvptBattleLive = true;
             state.pvptBattleArmedAt = Date.now();
+            armBackgroundBattlePause("live");
             log("Бой турнира начался.");
           }
         });

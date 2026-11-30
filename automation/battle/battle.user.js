@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const MODULE_VERSION = "0.2.3";
+  const MODULE_VERSION = "0.3.8";
 
   const helper = window.KeepersHelper;
   if (!helper || typeof helper.registerModule !== "function") {
@@ -52,6 +52,7 @@
         cardDomWaitMs: 15000,
       },
       // [Фаза 2] Макс. число кубиков дополнительной стихии (гибридные комбо type: [et, other]).
+      // Только вне турнира чемпионов: в ТЧ держим по оптимальной комбинации из cards.csv.
       maxSecondaryElementDice: 2,
       // [Фаза 2] Абсолютный TweenMax-scale на время анимации броска кубиков (не умножается на кнопку «Скорость»).
       diceRollAnimBoostScale: 3.2,
@@ -124,6 +125,9 @@
       diceWarmupSkippedKey: null,
       lastAutoDiceKey: null,
       diceAutoPendingKey: null,
+      lastDiceBattle: null,
+      diceUiRetryTimer: null,
+      diceUiRetryCount: 0,
       battleFastSkipPending: false,
       diceAnimBoostActive: false,
       diceAnimPrevScale: 1,
@@ -271,11 +275,24 @@
       return n;
     }
 
+    function isControlVisible(el) {
+      if (!el) return false;
+      if (el.style && el.style.display === "none") return false;
+      try {
+        const cs = window.getComputedStyle(el);
+        if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+      } catch (_err) {
+        // ignore
+      }
+      return true;
+    }
+
     function findDiceRollControl(popup) {
       const root = popup?.scroll?.el;
       if (!root) return null;
       const links = root.querySelectorAll("a.btn_g, a.btn_gs, a");
       for (const a of links) {
+        if (!isControlVisible(a)) continue;
         const t = (a.textContent || "").trim();
         if (t === "Бросить" || t.startsWith("Бросить") || t === "В бой!" || t.startsWith("В бой")) return a;
       }
@@ -462,6 +479,8 @@
         log(
           `Фаза 1: автовыбор через UI (карта + «В бой!»): idx=${best.idx}, id=${best.id}, name="${best.name}", ${formatChosenCard(best)}. (${sourceLabel})`
         );
+        const dicePlan = describeChamptDicePlanForCard(best);
+        if (dicePlan) log(dicePlan);
       };
       setTimeout(() => tryConfirm(0), confirmMs);
     }
@@ -962,6 +981,7 @@
           state.diceRecommendationUiWaitKey = null;
           state.lastAutoDiceKey = null;
           state.diceAutoPendingKey = null;
+          clearDiceUiRetry();
           state.cardSelectionGen += 1;
         }
         state.currentPhase = null;
@@ -976,9 +996,8 @@
         state.currentPhaseSource = source;
         log(`Phase started: ${nextPhase} (source: ${source})`);
         applyBattleTweenScale(`phase-start:${source}`);
-        if (nextPhase === "DICE_SELECTION") {
-          triggerDiceRollAnimationBoost(`phase-start:${source}`);
-        }
+        // Не бустим TweenMax на старте DICE_SELECTION — UI кубиков ещё может не отрисоваться
+        // (как ранний x2.4 на VS ломал .sh_card). Буст только после клика «Бросить».
         if (nextPhase === "ROUND_END") {
           triggerBattleFastSkip(`phase-start:${source}`);
         }
@@ -1005,15 +1024,13 @@
           state.diceRecommendationUiWaitKey = null;
           state.lastAutoDiceKey = null;
           state.diceAutoPendingKey = null;
+          clearDiceUiRetry();
           state.cardSelectionGen += 1;
         }
         state.currentPhase = nextPhase;
         state.currentPhaseSource = source;
         log(`Phase started: ${nextPhase} (source: ${source})`);
         applyBattleTweenScale(`phase-change:${source}`);
-        if (nextPhase === "DICE_SELECTION") {
-          triggerDiceRollAnimationBoost(`phase-change:${source}`);
-        }
         if (nextPhase === "ROUND_END") {
           triggerBattleFastSkip(`phase-change:${source}`);
         }
@@ -1238,11 +1255,116 @@
     }
 
     /**
+     * Оптимальные раскладки 6 кубиков из wiki/cards.csv (Σ эффект макс).
+     * Только ТЧ + редкие и выше (quality>=2): не держим HIT/чужие стихии сверх целевых счётчиков.
+     */
+    const CHAMPT_OPTIMAL_DICE = {1:{HIT:6},2:{N:6},3:{HIT:6},4:{W:6},5:{HIT:6},6:{HIT:6},7:{HIT:6},8:{HIT:6},9:{HIT:6},10:{HIT:6},11:{HIT:6},12:{W:6},13:{HIT:6},14:{HIT:6},15:{N:6},16:{HIT:6},17:{F:6},18:{F:6},19:{HIT:6},20:{HIT:6},21:{HIT:6},22:{F:6},23:{N:6},24:{W:6},25:{N:6},26:{W:6},27:{F:6},28:{F:4,HIT:2},29:{F:2,N:2,HIT:2},30:{N:6},31:{N:3,W:3},32:{F:3,N:3},33:{N:3,W:3},34:{F:2,W:2,HIT:2},35:{F:3,W:3},36:{W:6},37:{N:6},38:{W:6},39:{N:6},40:{F:6},41:{W:6},42:{HIT:6},43:{HIT:6},44:{N:6},45:{F:6},46:{N:3,W:3},47:{F:2,N:2,HIT:2},48:{F:3,N:3},49:{F:3,W:3},50:{F:2,W:2,HIT:2},51:{W:6},52:{N:3,W:3},53:{HIT:6},54:{HIT:6},55:{F:6},56:{F:6},57:{N:6},58:{W:6},59:{F:6},60:{N:6},61:{F:2,N:2,HIT:2},62:{N:3,W:3},63:{F:3,N:3},64:{F:2,W:2,HIT:2},65:{F:3,W:3},66:{F:3,N:3},67:{F:4,HIT:2},68:{W:6},69:{N:3,W:3},70:{F:3,W:3},71:{F:6},72:{W:6},73:{N:6},74:{N:3,W:3},75:{HIT:6},76:{F:2,N:2,HIT:2},77:{N:3,W:3},78:{F:3,N:3},79:{F:2,W:2,HIT:2},80:{W:6},81:{F:6},82:{N:6},83:{F:3,W:3},84:{F:2,N:2,HIT:2},85:{N:3,W:3},86:{N:3,W:3},87:{F:2,W:2,HIT:2},88:{F:3,N:3},89:{W:6},90:{F:4,HIT:2},91:{N:6},92:{N:3,W:3},93:{F:2,N:2,HIT:2},94:{F:4,HIT:2},95:{N:3,W:3}};
+
+    /** Канон грани: F/N/W/HIT. Учитываем cfg.dice.type.* и редкий алиас "H". */
+    function normalizeDieFace(raw) {
+      if (raw === "F" || raw === "N" || raw === "W" || raw === "HIT") return raw;
+      if (raw === "H") return "HIT";
+      try {
+        const types = app.Model?.cfg?.dice?.type;
+        if (!types || typeof types !== "object") return null;
+        if (raw === types.HIT) return "HIT";
+        if (raw === types.F) return "F";
+        if (raw === types.N) return "N";
+        if (raw === types.W) return "W";
+      } catch (_e) {
+        /* ignore */
+      }
+      return null;
+    }
+
+    function formatDiceTarget(target) {
+      if (!target) return "";
+      const labels = { F: "F", N: "N", W: "W", HIT: "HIT" };
+      return ["F", "N", "W", "HIT"]
+        .filter((t) => Number(target[t]) > 0)
+        .map((t) => `${Number(target[t])}×${labels[t]}`)
+        .join("+");
+    }
+
+    function getChamptOptimalDiceTarget(cardId) {
+      const id = Number(cardId);
+      if (!Number.isFinite(id)) return null;
+      const raw = CHAMPT_OPTIMAL_DICE[id];
+      if (!raw || typeof raw !== "object") return null;
+      return {
+        F: Number(raw.F) || 0,
+        N: Number(raw.N) || 0,
+        W: Number(raw.W) || 0,
+        HIT: Number(raw.HIT) || 0,
+      };
+    }
+
+    /** ТЧ: оптимум кубиков только для редких и выше (quality >= 2). */
+    function shouldUseChamptOptimalDice(quality) {
+      return typeof quality === "number" && quality >= 2;
+    }
+
+    function describeChamptDicePlanForCard(cardMeta) {
+      if (!isChamptBattle() || !cardMeta) return null;
+      const id = cardMeta.id;
+      const name = typeof cardMeta.name === "string" ? cardMeta.name.trim() : "";
+      const quality = cardMeta.quality;
+      const qualityName =
+        typeof cardMeta.qualityName === "string" && cardMeta.qualityName
+          ? cardMeta.qualityName
+          : String(quality);
+      if (!shouldUseChamptOptimalDice(quality)) {
+        return `ТЧ: «${name || "без имени"}» id=${id} rare=${qualityName}(${quality}) — оптимум только для редких+, обычная логика кубиков`;
+      }
+      const target = getChamptOptimalDiceTarget(id);
+      if (!target || !formatDiceTarget(target)) {
+        return `ТЧ: «${name || "без имени"}» id=${id} rare=${qualityName}(${quality}) — оптимум в таблице не найден, обычная логика кубиков`;
+      }
+      return `ТЧ: оптимум кубиков для «${name || "без имени"}» id=${id} rare=${qualityName}(${quality}): ${formatDiceTarget(target)}`;
+    }
+
+    /**
+     * Держим не больше целевого числа каждой грани.
+     * Сначала закрываем квоту HIT, затем F/N/W; внутри грани — уже зафиксированные (s), потом остальные.
+     */
+    function buildChamptOptimalDiceMask(dices, target) {
+      const n = Array.isArray(dices) ? dices.length : 0;
+      const mask = new Array(n).fill(0);
+      if (n === 0 || !target) return { mask, taken: { F: 0, N: 0, W: 0, HIT: 0 } };
+
+      const taken = { F: 0, N: 0, W: 0, HIT: 0 };
+      const faceOrder = ["HIT", "F", "N", "W"];
+
+      for (const face of faceOrder) {
+        const need = Number(target[face]) || 0;
+        if (need <= 0) continue;
+
+        const claim = (preferLocked) => {
+          for (let i = 0; i < n; i += 1) {
+            if (mask[i] || taken[face] >= need) continue;
+            const die = dices[i];
+            if (!die) continue;
+            if (preferLocked && !die.s) continue;
+            if (!preferLocked && die.s) continue;
+            if (normalizeDieFace(die.t) !== face) continue;
+            mask[i] = 1;
+            taken[face] += 1;
+          }
+        };
+
+        claim(true);
+        claim(false);
+      }
+      return { mask, taken };
+    }
+
+    /**
      * Маска для BattleDiceRoll.dices: 1 = держать кубик, 0 = отпустить (пойдёт в переброс).
      * У кубиков в бою только грани F / N / W / HIT (см. CFGUtil.getElemIMGByType).
+     * — Турнир чемпионов + редкая и выше: целевые счётчики из CHAMPT_OPTIMAL_DICE (wiki/cards.csv).
      * — Простая карта (quality===0): только HIT; стихии F/N/W гоняем.
-     * — Необычная и выше: HIT + все грани основной стихии et.
-     * — Гибриды (комбо type: [et, other]): дополнительно до maxSecondaryElementDice граней other.
+     * — Необычная и выше (вне оптимума ТЧ): HIT + все грани основной стихии et.
+     * — Гибриды вне оптимума ТЧ (комбо type: [et, other]): дополнительно до maxSecondaryElementDice граней other.
      */
     function buildDiceHoldMaskFromBattle(battle, dices) {
       const n = Array.isArray(dices) ? dices.length : 0;
@@ -1253,16 +1375,51 @@
       const quality = typeof cfg?.quality === "number" ? cfg.quality : 0;
       const et = typeof cfg?.et === "string" ? cfg.et.trim() : "";
       const name = cfg && typeof cfg.name === "string" ? cfg.name.trim() : "";
+      const cardId = getCardId(card, battle?.m1?.cardIDX ?? 0);
+      const champt = isChamptBattle();
+      let optimalTarget = null;
+      try {
+        optimalTarget =
+          champt && shouldUseChamptOptimalDice(quality) ? getChamptOptimalDiceTarget(cardId) : null;
+      } catch (err) {
+        log("ТЧ: не разобрал оптимум кубиков, обычная логика.", err);
+        optimalTarget = null;
+      }
+
+      if (optimalTarget) {
+        try {
+          const { mask, taken } = buildChamptOptimalDiceMask(dices, optimalTarget);
+          const held = mask.reduce((a, v) => a + (v ? 1 : 0), 0);
+          const targetLine = formatDiceTarget(optimalTarget);
+          const haveLine = formatDiceTarget(taken);
+          const cardLine = cfg
+            ? `карта хода: «${name || "без имени"}» id=${cardId} quality=${quality} et=${et || "—"} target=${targetLine}`
+            : `карта хода: id=${cardId || "?"} target=${targetLine}`;
+          const note = `ТЧ: цель ${targetLine}, держим ${haveLine || "ничего"} (${held}/6)`;
+          const allTargetNow = mask.length > 0 && mask.every((v) => v === 1);
+          return { mask, note, cardLine, allTargetNow };
+        } catch (err) {
+          log("ТЧ: сбой маски оптимума, обычная логика.", err);
+        }
+      }
+
       const secondaryEls = collectSecondaryElements(card, et);
       const maxSecondary = Math.max(0, Number(CONFIG.maxSecondaryElementDice) || 0);
+      let champtSkipNote = "";
+      if (champt) {
+        champtSkipNote = shouldUseChamptOptimalDice(quality)
+          ? " (оптимум ТЧ не найден — обычная логика)"
+          : " (не редкая+ — обычная логика кубиков)";
+      }
       const cardLine = cfg
         ? `карта хода: «${name || "без имени"}» quality=${quality} et=${et || "—"}` +
-          (secondaryEls.length ? ` secondary=${secondaryEls.join(",")}` : "")
+          (secondaryEls.length ? ` secondary=${secondaryEls.join(",")}` : "") +
+          champtSkipNote
         : "карта хода: не удалось сопоставить m1.cardIDX + CFGUtil.getCardByID — только логика HIT";
 
       const mask = new Array(n).fill(0);
       for (let i = 0; i < n; i += 1) {
-        if (dices[i] && dices[i].t === "HIT") mask[i] = 1;
+        if (dices[i] && normalizeDieFace(dices[i].t) === "HIT") mask[i] = 1;
       }
 
       const isSimple = quality === 0;
@@ -1270,7 +1427,7 @@
 
       if (!isSimple && elemIsFNW) {
         for (let i = 0; i < n; i += 1) {
-          if (dices[i] && dices[i].t === et) mask[i] = 1;
+          if (dices[i] && normalizeDieFace(dices[i].t) === et) mask[i] = 1;
         }
       }
 
@@ -1280,7 +1437,8 @@
         const candidates = [];
         for (let i = 0; i < n; i += 1) {
           const die = dices[i];
-          if (!die || !secondarySet.has(die.t)) continue;
+          const face = die ? normalizeDieFace(die.t) : null;
+          if (!die || !face || !secondarySet.has(face)) continue;
           candidates.push({ i, locked: Boolean(die.s) });
         }
         // Уже зафиксированные — приоритетнее, чтобы не снимать выбор игрока/прошлого шага.
@@ -1322,40 +1480,101 @@
       }
     }
 
+    function clearDiceUiRetry(resetCount = true) {
+      if (state.diceUiRetryTimer) {
+        clearTimeout(state.diceUiRetryTimer);
+        state.diceUiRetryTimer = null;
+      }
+      if (resetCount) state.diceUiRetryCount = 0;
+    }
+
+    /**
+     * Если UI кубиков ещё не совпал с моделью, тот же снапшот больше не придёт
+     * (дедуп lastBattleSnapshotKey) — без ретрая бой зависает на DICE_SELECTION.
+     */
+    function scheduleDiceUiRetry(battle, sourceLabel, snapKey) {
+      clearDiceUiRetry(false);
+      const attempt = (state.diceUiRetryCount += 1);
+      if (attempt > 12) {
+        log(`Фаза 2: UI кубиков так и не готов после ${attempt - 1} попыток. (${sourceLabel})`);
+        state.diceUiRetryCount = 0;
+        return;
+      }
+      const waitMs = scaleDelay(CONFIG.delays.retryPollReady);
+      state.diceUiRetryTimer = setTimeout(() => {
+        state.diceUiRetryTimer = null;
+        if (!state.autoEnabled || state.currentPhase !== "DICE_SELECTION") {
+          state.diceUiRetryCount = 0;
+          return;
+        }
+        if (state.diceAutoPendingKey || state.diceRecommendationUiWaitKey) return;
+        if (state.lastDiceRecommendationKey === snapKey) {
+          state.lastDiceRecommendationKey = null;
+        }
+        runPhaseTwoDiceRecommendation(battle, `${sourceLabel}:ui-retry${attempt}`);
+      }, waitMs);
+    }
+
     function runPhaseTwoDiceRecommendation(battle, sourceLabel) {
       const dices = battle?.m1?.dices;
       if (!Array.isArray(dices) || dices.length === 0) {
         log(`Фаза 2: DICE_SELECTION (${sourceLabel}), но m1.dices пуст или отсутствует.`);
         return;
       }
+      state.lastDiceBattle = battle;
       const rolls = battle?.m1?.rolls;
       const rollsNum = typeof rolls === "number" && Number.isFinite(rolls) ? rolls : -1;
       /** Дедуп лога: число оставшихся бросков + для каждого кубика пара «грань t» и «уже закреплён игроком s». */
       const snapKey = `${rollsNum}|${dices.map((d) => `${d?.t ?? "?"}:${d?.s ? 1 : 0}`).join(",")}`;
 
-      // rolls=0: клиент сам уходит в DICE_END через ~1с, но если UI завис на «В бой!» — дожимаем.
+      // rolls=0: клиент сам уходит в DICE_END через ~1с после анимации.
+      // Нельзя жать скрытую кнопку во время rollsInProcess — ломает турнирные бои (особенно ТЧ
+      // с оптимальной раскладкой, где чаще доходим до последнего броска).
       if (rollsNum <= 0) {
         if (!state.autoEnabled) return;
         if (state.lastAutoDiceKey === snapKey || state.diceAutoPendingKey === snapKey) return;
+        // Отменяем отложенный клик предыдущего rolls>0 (тот же gen иначе дожимает «Бросить» в анимации).
+        state.cardSelectionGen += 1;
+        clearDiceUiRetry();
+        state.diceRecommendationUiWaitKey = null;
         state.diceAutoPendingKey = snapKey;
-        const gen = (state.cardSelectionGen += 1);
-        setTimeout(() => {
-          if (!state.autoEnabled || gen !== state.cardSelectionGen || state.currentPhase !== "DICE_SELECTION") {
+        const gen = state.cardSelectionGen;
+        const waitClientMs = Math.max(scaleDelay(1100, { min: 700 }), 700);
+        const tryFinish = (attempt = 0) => {
+          if (!state.autoEnabled || gen !== state.cardSelectionGen) {
             clearDiceAutoLocks(snapKey);
+            return;
+          }
+          if (state.currentPhase !== "DICE_SELECTION") {
+            state.lastAutoDiceKey = snapKey;
+            state.diceAutoPendingKey = null;
             return;
           }
           const btn = findDiceRollControl(safeGetBattlePopup());
           const btnText = (btn?.textContent || "").trim();
+          // Только видимая «В бой!» — не жать «Бросить» и не форсить skip до готовности UI.
           if (btn && btnText.startsWith("В бой")) {
             btn.click();
             state.lastAutoDiceKey = snapKey;
             state.diceAutoPendingKey = null;
-            log(`Фаза 2: rolls=0, жму «${btnText}». (${sourceLabel})`);
-            triggerBattleFastSkip(`rolls0:${sourceLabel}`);
+            log(`Фаза 2: rolls=0, дожимаю «${btnText}» (попытка ${attempt + 1}). (${sourceLabel})`);
+            setTimeout(() => {
+              if (gen !== state.cardSelectionGen || !state.autoEnabled) return;
+              if (state.currentPhase === "DICE_SELECTION" || state.currentPhase === "DICE_END") {
+                triggerBattleFastSkip(`rolls0:${sourceLabel}`);
+              }
+            }, scaleDelay(CONFIG.delays.retryPollReady));
             return;
           }
+          if (attempt < 8) {
+            setTimeout(() => tryFinish(attempt + 1), scaleDelay(CONFIG.delays.retryPollReady));
+            return;
+          }
+          // Клиент, скорее всего, уже ушёл в DICE_END сам — не трогаем.
           clearDiceAutoLocks(snapKey);
-        }, scaleDelay(CONFIG.delays.retryPollReady));
+          log(`Фаза 2: rolls=0, жду штатный DICE_END клиента. (${sourceLabel})`);
+        };
+        setTimeout(() => tryFinish(0), waitClientMs);
         return;
       }
 
@@ -1420,9 +1639,10 @@
           const items = listBattleDiceItems(popup);
           if (items.length !== mask.length) {
             log(
-              `Фаза 2: автовыбор кубиков пропущен — в UI dice_item=${items.length}, в модели=${mask.length}.`
+              `Фаза 2: автовыбор кубиков отложен — в UI dice_item=${items.length}, в модели=${mask.length}.`
             );
             clearDiceAutoLocks(snapKey);
+            scheduleDiceUiRetry(battle, sourceLabel, snapKey);
             return;
           }
 
@@ -1447,8 +1667,9 @@
                 setTimeout(() => applyMaskAndClick(attempt + 1), scaleDelay(CONFIG.delays.retryPoll));
                 return;
               }
-              log("Фаза 2: автовыбор кубиков — кнопка броска не найдена.");
+              log("Фаза 2: автовыбор кубиков — кнопка броска не найдена, откладываю.");
               clearDiceAutoLocks(snapKey);
+              scheduleDiceUiRetry(battle, sourceLabel, snapKey);
               return;
             }
 
@@ -1458,9 +1679,10 @@
                 return;
               }
               log(
-                `Фаза 2: автовыбор кубиков пропущен — в UI dice_item=${itemsNow.length}, в модели=${mask.length}.`
+                `Фаза 2: автовыбор кубиков отложен — в UI dice_item=${itemsNow.length}, в модели=${mask.length}.`
               );
               clearDiceAutoLocks(snapKey);
+              scheduleDiceUiRetry(battle, sourceLabel, snapKey);
               return;
             }
 
@@ -1491,6 +1713,7 @@
             rollBtnNow.click();
             state.lastAutoDiceKey = snapKey;
             state.diceAutoPendingKey = null;
+            clearDiceUiRetry();
             const clickedText = (rollBtnNow.textContent || "").trim() || btnText;
             log(`Фаза 2: автовыбор применён, клик по кнопке "${clickedText}".`);
             if (clickedText.startsWith("Бросить")) {
@@ -1546,6 +1769,8 @@
           log(
             `Фаза 1 рекомендация (после ~${waitMs}ms анимации UI): выбрать карту idx=${best.idx}, id=${best.id}, name="${best.name}", ${formatChosenCard(best)}. (${sourceLabel})`
           );
+          const dicePlan = describeChamptDicePlanForCard(best);
+          if (dicePlan) log(dicePlan);
         }, waitMs);
         return;
       }
@@ -1651,6 +1876,18 @@
           log(
             `Фаза 1: сервер уже CARD_SELECTION, UI ещё без карт (${kind}). Жду .sh_card, скорость не трогаю. (${sourceLabel})`
           );
+          // Если poll не увидит карты (раскладка DOM), всё равно пробуем через DOM-wait автоклика.
+          const pending = phaseCards;
+          const label = sourceLabel;
+          setTimeout(() => {
+            if (state.pendingPhaseCards !== pending) return;
+            if (state.currentPhase !== "CARD_SELECTION") return;
+            log(`Фаза 1: карты так и не появились в poll, пробую автовыбор с DOM-ожиданием. (${label})`);
+            state.pendingPhaseCards = null;
+            state.pendingPhaseCardsSource = null;
+            state.cardUiWaitLogged = false;
+            runPhaseOneCardChoice(pending, `${label} [ui-timeout]`);
+          }, cardDomWaitLimitMs());
         }
         return;
       }
@@ -1728,6 +1965,9 @@
       state.battleActive = true;
       state.readyLogged = false;
       state.popupMisses = 0;
+      if (typeof core.pauseBackgroundAutomation === "function") {
+        core.pauseBackgroundAutomation("battle-ui");
+      }
       /* Не сбрасывать currentPhase: ответ BattleUpdate мог уже выставить CARD_SELECTION через handleBattleSnapshot;
          обнуление здесь ломает отложенный автовыбор (таймер видит фазу не CARD_SELECTION). Фазу обнуляет onBattleEnded. */
       // Если снапшот уже запустил выбор карт — не сбрасываем pending, иначе турнирный бой теряет автовыбор.
@@ -1745,6 +1985,7 @@
       state.diceWarmupSkippedKey = null;
       state.lastAutoDiceKey = null;
       state.diceAutoPendingKey = null;
+      clearDiceUiRetry();
       state.battleFastSkipPending = false;
       if (state.diceAnimBoostTimer) {
         clearTimeout(state.diceAnimBoostTimer);
@@ -1781,6 +2022,9 @@
       state.battleActive = false;
       state.readyLogged = false;
       state.popupMisses = 0;
+      if (typeof core.resumeBackgroundAutomation === "function") {
+        core.resumeBackgroundAutomation("battle-ui");
+      }
       if (state.currentPhase) {
         log(`Phase ended: ${state.currentPhase}`);
       }
@@ -1795,6 +2039,8 @@
       state.diceWarmupSkippedKey = null;
       state.lastAutoDiceKey = null;
       state.diceAutoPendingKey = null;
+      state.lastDiceBattle = null;
+      clearDiceUiRetry();
       state.battleFastSkipPending = false;
       if (state.diceAnimBoostTimer) {
         clearTimeout(state.diceAnimBoostTimer);
